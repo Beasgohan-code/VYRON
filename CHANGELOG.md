@@ -7,7 +7,7 @@ Two version numbers move independently:
 
 ## Bot
 
-### 1.10.28 — 2026-11-05
+### 1.10.29 — 2026-11-05
 
 **The Mini App follows a voice chat live.** Until now the app described a room
 by asking for one document every five seconds. That is the wrong instrument for
@@ -40,6 +40,13 @@ nobody is reading (a manual scroll buys four seconds of peace), blank LRC lines
 draw as short bars instead of a wall of empty rows, tapping a line seeks the
 room for those allowed to, and a track with no words says so rather than
 spinning forever — which is exactly the bug the first test caught.
+
+**Queue rows are controls, not labels.** A tap starts that track now (the same
+jump the bot's own "play next" does) and the cross drops it; both are hidden for
+a listener who cannot drive the room, so the list never offers a tap it would
+refuse. A tapped row stays dimmed until the room's own state lands, which stops
+the deck showing the old order for a beat after the room has already moved on. A
+row that has moved is refused rather than guessed at.
 
 **You land in the room you are already in.** Opening Rooms used to mean finding
 the row again in a grid; if this phone is attached to a chat, or the URL carries

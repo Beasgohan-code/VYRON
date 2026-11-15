@@ -3411,13 +3411,56 @@ h2 { text-wrap: balance; }
 }
 .lr-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-radius: var(--radius-xs);
+  transition: opacity 180ms ease, background 140ms ease;
+}
+.lr-row:hover { background: var(--panel); }
+.lr-row.busy { opacity: 0.45; }
+/* The row itself is the button — the whole strip, not a 38 px thumbnail — so a
+   thumb aiming at "this one next" cannot miss it. */
+.lr-row-main {
+  display: grid;
   grid-template-columns: 18px 38px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
+  width: 100%;
   padding: 5px 6px;
+  border: none;
   border-radius: var(--radius-xs);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
 }
-.lr-row:hover { background: var(--panel); }
+.lr-row.act .lr-row-main { cursor: pointer; }
+.lr-row-main:focus-visible {
+  outline: 2px solid rgba(var(--accent-rgb), 0.55);
+  outline-offset: -2px;
+}
+.lr-row-main:disabled { cursor: default; }
+.lr-row-drop {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-right: 2px;
+  border: none;
+  border-radius: var(--pill);
+  background: transparent;
+  color: var(--dim);
+  opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease, background 140ms ease;
+}
+.lr-row:hover .lr-row-drop,
+.lr-row-drop:focus-visible { opacity: 1; }
+.lr-row-drop:hover { color: var(--error); background: rgba(251, 113, 133, 0.12); }
+.lr-row-drop:disabled { cursor: default; opacity: 0; }
+/* No hover on a phone: keep the cross faintly visible so removal exists. */
+@media (hover: none) {
+  .lr-row-drop { opacity: 0.5; }
+}
 .lr-row-index { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; text-align: right; }
 .lr-row-art { display: block; width: 38px; }
 .lr-row-art .cover { width: 38px; height: 38px; }

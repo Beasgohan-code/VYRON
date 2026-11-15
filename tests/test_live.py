@@ -9,6 +9,7 @@ drive the room is told so instead of silently ignored.
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 
 import pytest
@@ -40,9 +41,22 @@ def make_player(*, playing: bool = True, paused: bool = False):
     state.queue = [Track(id="yt2", title="Tum Hi Ho", duration=260)]
     state.elapsed = lambda: 42.0
 
+    def _remove(_chat, position):
+        if position < 1 or position > len(state.queue):
+            return None
+        return state.queue.pop(position - 1)
+
+    class Queues:
+        get = staticmethod(lambda _chat: state)
+        @staticmethod
+        def shuffle(_chat):
+            random.shuffle(state.queue)
+            return len(state.queue)
+        remove = staticmethod(_remove)
+
     class Player:
         def __init__(self) -> None:
-            self.queues = type("Queues", (), {"get": staticmethod(lambda _chat: state)})()
+            self.queues = Queues()
             self.calls: list[tuple[str, object]] = []
 
         async def pause(self, chat_id):
@@ -67,6 +81,14 @@ def make_player(*, playing: bool = True, paused: bool = False):
         async def stop(self, chat_id, **_kwargs):
             state.current, state.playing = None, False
             self.calls.append(("stop", chat_id))
+
+        async def jump(self, chat_id, position):
+            if position < 1 or position > len(state.queue):
+                return None
+            track = state.queue.pop(position - 1)
+            state.current = track
+            self.calls.append(("jump", position))
+            return track
 
         async def seek(self, chat_id, seconds):
             self.calls.append(("seek", seconds))
@@ -271,6 +293,54 @@ def test_a_room_without_a_socket_is_torn_down(app, monkeypatch):
             await asyncio.sleep(0.4)
             assert live.HUB.rooms == {}, "the ticker outlived its last listener"
             assert ticker.done(), "the clock kept ticking for nobody"
+
+    asyncio.run(scenario())
+
+
+def test_a_queue_row_can_be_played_next(app, monkeypatch):
+    """Tapping a row in the deck is a jump, not a skip: it starts *that* track."""
+    _as_owner(monkeypatch)
+    player, state = HARNESS["player"], HARNESS["state"]
+    state.queue[:] = [
+        Track(id="yt2", title="Tum Hi Ho", duration=260),
+        Track(id="yt5", title="Gerua", duration=300),
+    ]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json({"t": "control", "action": "jump", "value": 2})
+                ack = await _read(ws, want="ack")
+                assert ack["ok"] is True
+                assert "Gerua" in ack["toast"]
+                assert player.calls[-1] == ("jump", 2)
+                assert state.current.id == "yt5"
+
+    asyncio.run(scenario())
+
+
+def test_a_queue_row_can_be_removed(app, monkeypatch):
+    _as_owner(monkeypatch)
+    state = HARNESS["state"]
+    state.queue[:] = [
+        Track(id="yt2", title="Tum Hi Ho", duration=260),
+        Track(id="yt5", title="Gerua", duration=300),
+    ]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json({"t": "control", "action": "remove", "value": 1})
+                ack = await _read(ws, want="ack")
+                assert ack["ok"] is True and "Tum Hi Ho" in ack["toast"]
+                assert [track.id for track in state.queue] == ["yt5"]
+
+                # …and a row that has already moved is refused, not guessed at.
+                await ws.send_json({"t": "control", "action": "remove", "value": 9})
+                late = await _read(ws, want="ack")
+                assert late["ok"] is False
 
     asyncio.run(scenario())
 

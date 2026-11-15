@@ -18,6 +18,7 @@ import {
   Volume2,
   VolumeX,
   Waves,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Cover } from "../components/Cover";
@@ -105,6 +106,7 @@ function RoomBody({
   const [activity, setActivity] = useState<LiveEvent[]>([]);
   const [deck, setDeck] = useState<"queue" | "lyrics" | "people">("queue");
   const [pendingSeek, setPendingSeek] = useState<number | null>(null);
+  const [pendingRow, setPendingRow] = useState<number | null>(null);
   const [listenAlong, setListenAlong] = useState(() => {
     try {
       return localStorage.getItem("vyron:roomListen") === "1";
@@ -120,6 +122,14 @@ function RoomBody({
   const live = client.state;
   const track = live?.track ?? null;
   const playing = Boolean(live?.playing) && !live?.paused;
+
+  /* A tapped queue row stays dimmed until the room's own state lands, so the
+     list cannot show "Gerua" in the deck for a beat after Gerua started. */
+  useEffect(() => {
+    if (pendingRow === null) return;
+    const clear = window.setTimeout(() => setPendingRow(null), 1200);
+    return () => window.clearTimeout(clear);
+  }, [pendingRow, live?.queue?.length]);
 
   /* The playhead is drawn from the local clock, twenty times a second. Only this
      value lives on that cadence — the queue and the decks do not. */
@@ -395,7 +405,29 @@ function RoomBody({
                 live?.queue?.length ? (
                   <ol className="lr-queue">
                     {live.queue.map((item) => (
-                      <QueueRow key={`${item.id}-${item.index}`} track={item} />
+                      <QueueRow
+                        key={`${item.id}-${item.index}`}
+                        track={item}
+                        busy={pendingRow === item.index}
+                        onJump={
+                          canControl
+                            ? () => {
+                                haptic("light");
+                                setPendingRow(item.index ?? 0);
+                                control("jump", item.index ?? 0);
+                              }
+                            : undefined
+                        }
+                        onRemove={
+                          canControl
+                            ? () => {
+                                haptic("light");
+                                setPendingRow(item.index ?? 0);
+                                control("remove", item.index ?? 0);
+                              }
+                            : undefined
+                        }
+                      />
                     ))}
                   </ol>
                 ) : (
@@ -492,18 +524,55 @@ function RoomBody({
   );
 }
 
-function QueueRow({ track }: { track: LiveTrack }) {
+/**
+ * One queued track.
+ *
+ * Tapping the row starts it *now* (a jump — the button the bot's own
+ * `/play next` is), and the small cross drops it. Both are hidden for a
+ * listener who cannot drive the room: a list that offers taps it will refuse is
+ * worse than a list that is plainly read-only.
+ */
+function QueueRow({
+  track,
+  busy,
+  onJump,
+  onRemove,
+}: {
+  track: LiveTrack;
+  busy?: boolean;
+  onJump?: () => void;
+  onRemove?: () => void;
+}) {
   return (
-    <li className="lr-row">
-      <span className="lr-row-index">{track.index ?? "·"}</span>
-      <span className="lr-row-art">
-        <Cover track={track} width={96} rounded={8} />
-      </span>
-      <span className="lr-row-text">
-        <b>{track.title}</b>
-        <span>{[track.uploader, track.requested_by && `· ${track.requested_by}`].filter(Boolean).join(" ")}</span>
-      </span>
-      <span className="lr-row-time">{track.duration ? fmtDuration(track.duration) : ""}</span>
+    <li className={`lr-row ${busy ? "busy" : ""} ${onJump ? "act" : ""}`}>
+      <button
+        type="button"
+        className="lr-row-main"
+        disabled={!onJump || busy}
+        onClick={onJump}
+        aria-label={onJump ? `Play ${track.title} now` : track.title}
+      >
+        <span className="lr-row-index">{track.index ?? "·"}</span>
+        <span className="lr-row-art">
+          <Cover track={track} width={96} rounded={8} />
+        </span>
+        <span className="lr-row-text">
+          <b>{track.title}</b>
+          <span>{[track.uploader, track.requested_by && `· ${track.requested_by}`].filter(Boolean).join(" ")}</span>
+        </span>
+        <span className="lr-row-time">{track.duration ? fmtDuration(track.duration) : ""}</span>
+      </button>
+      {onRemove ? (
+        <button
+          type="button"
+          className="lr-row-drop"
+          disabled={busy}
+          onClick={onRemove}
+          aria-label={`Remove ${track.title} from the queue`}
+        >
+          <X size={13} />
+        </button>
+      ) : null}
     </li>
   );
 }

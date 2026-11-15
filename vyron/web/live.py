@@ -363,6 +363,18 @@ async def _apply(client: Any, chat_id: int, action: str, value: Any) -> tuple[bo
             state.loop = state.loop.next()
             await player.persist(chat_id)
             return True, f"Loop {state.loop.label}"
+        if action == "jump":
+            # 1-based, exactly like `/play` positions and the deck's row numbers.
+            index = int(float(value or 0))
+            track = await player.jump(chat_id, index)
+            return (True, f"Playing {track.title}") if track else (False, "That track has moved")
+        if action == "remove":
+            index = int(float(value or 0))
+            track = player.queues.remove(chat_id, index)
+            if track is None:
+                return False, "That track has moved"
+            await player.persist(chat_id)
+            return True, f"Removed {track.title}"
         if action == "shuffle":
             count = player.queues.shuffle(chat_id)
             await player.persist(chat_id)
