@@ -168,6 +168,57 @@ describe("the live room socket", () => {
     expect(result.current.state).toBe(before);
   });
 
+  it("asks the room to add a song, and keeps its own queue honest until it answers", () => {
+    const { result } = renderHook(() => useRoomSocket(-100));
+    act(() => {
+      FakeSocket.all[0].open();
+      FakeSocket.all[0].deliver(hello);
+    });
+    const before = result.current.state;
+
+    act(() => {
+      result.current.request("kesariya");
+    });
+
+    expect(sentMessages(FakeSocket.all[0])).toContainEqual({ t: "request", query: "kesariya" });
+    /* The deck must not grow a row the room has not agreed to: the queue is the
+       room's, and it arrives with the next `state`. */
+    expect(result.current.state).toBe(before);
+  });
+
+  it("surfaces the room's answer to a request", () => {
+    const { result } = renderHook(() => useRoomSocket(-100));
+    act(() => {
+      FakeSocket.all[0].open();
+      FakeSocket.all[0].deliver(hello);
+      FakeSocket.all[0].deliver({
+        t: "ack",
+        action: "request",
+        ok: true,
+        toast: "Added Gerua at #2",
+      });
+    });
+    expect(result.current.ack?.action).toBe("request");
+    expect(result.current.ack?.ok).toBe(true);
+    expect(result.current.ack?.toast).toBe("Added Gerua at #2");
+  });
+
+  it("counts two identical answers as two", () => {
+    const { result } = renderHook(() => useRoomSocket(-100));
+    const answer = { t: "ack", action: "request", ok: false, toast: "One moment — 3s" };
+    act(() => {
+      FakeSocket.all[0].open();
+      FakeSocket.all[0].deliver(hello);
+      FakeSocket.all[0].deliver(answer);
+    });
+    const first = result.current.ack?.at;
+    act(() => {
+      vi.advanceTimersByTime(500);
+      FakeSocket.all[0].deliver(answer);
+    });
+    expect(result.current.ack?.at).toBeGreaterThan(first ?? 0);
+  });
+
   it("corrects its clock from a pong instead of trusting the phone", () => {
     const { result } = renderHook(() => useRoomSocket(-100));
     act(() => {

@@ -59,6 +59,14 @@ export interface LiveState extends Partial<Timed> {
   you?: { id: number; name: string; can_control: boolean };
 }
 
+/** The room's answer to something this socket asked for. */
+export interface LiveAck {
+  action: string;
+  ok: boolean;
+  toast: string;
+  at: number;
+}
+
 export interface LiveEvent {
   kind: "start" | "skip" | "add" | "remove" | "pause" | "resume" | "volume";
   at: number;
@@ -101,6 +109,10 @@ export interface RoomClient {
   /** The room clock, read on demand — never mirrored into React state. */
   position: () => number;
   control: (action: string, value?: number | string) => void;
+  /** Ask the room to add a song. Answer arrives as `ack` with action "request". */
+  request: (query: string) => void;
+  /** The last answer from the room, or null before the first one. */
+  ack: LiveAck | null;
   close: () => void;
 }
 
@@ -115,6 +127,7 @@ export function useRoomSocket(chatId: number | null, onEvent?: (event: LiveEvent
   const [state, setState] = useState<LiveState | null>(null);
   const [status, setStatus] = useState<LiveStatus>("connecting");
   const [event, setEvent] = useState<LiveEvent | null>(null);
+  const [ack, setAck] = useState<LiveAck | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const syncRef = useRef<Sync | null>(null);
@@ -200,6 +213,15 @@ export function useRoomSocket(chatId: number | null, onEvent?: (event: LiveEvent
               playing: current?.playing ?? false,
             };
           }
+        } else if (kind === "ack") {
+          setAck({
+            action: String(payload.action ?? ""),
+            ok: Boolean(payload.ok),
+            toast: String(payload.toast ?? ""),
+            // A counter, not the clock: two identical answers must still count
+            // as two, or the second one is silently swallowed by the toast.
+            at: Date.now(),
+          });
         } else if (kind === "event") {
           const next = payload as unknown as LiveEvent;
           setEvent(next);
@@ -252,6 +274,7 @@ export function useRoomSocket(chatId: number | null, onEvent?: (event: LiveEvent
       state,
       status,
       event,
+      ack,
       position: () => {
         const sync = syncRef.current;
         if (!sync) return 0;
@@ -266,12 +289,17 @@ export function useRoomSocket(chatId: number | null, onEvent?: (event: LiveEvent
         if (!socket || socket.readyState !== WebSocket.OPEN) return;
         socket.send(JSON.stringify({ t: "control", action, value }));
       },
+      request: (query: string) => {
+        const socket = socketRef.current;
+        if (!socket || socket.readyState !== WebSocket.OPEN) return;
+        socket.send(JSON.stringify({ t: "request", query }));
+      },
       close: () => {
         aliveRef.current = false;
         socketRef.current?.close();
       },
     }),
-    [state, status, event],
+    [state, status, event, ack],
   );
 }
 

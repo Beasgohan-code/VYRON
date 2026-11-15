@@ -6,6 +6,7 @@ import {
   Mic2,
   Pause,
   Play,
+  Plus,
   Radio,
   Repeat,
   Repeat1,
@@ -107,6 +108,11 @@ function RoomBody({
   const [deck, setDeck] = useState<"queue" | "lyrics" | "people">("queue");
   const [pendingSeek, setPendingSeek] = useState<number | null>(null);
   const [pendingRow, setPendingRow] = useState<number | null>(null);
+  /* Asking for a song from inside the room: the one thing the deck could not
+     do, and the reason a listener still had to go back to the chat. */
+  const [requesting, setRequesting] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
   const [listenAlong, setListenAlong] = useState(() => {
     try {
       return localStorage.getItem("vyron:roomListen") === "1";
@@ -153,6 +159,22 @@ function RoomBody({
     },
     [client]
   );
+
+  /* The room answers a request with a toast of its own ("Added Gerua at #4"),
+     so the deck never has to guess where the song went. */
+  const answered = useRef(0);
+  useEffect(() => {
+    const ack = client.ack;
+    if (!ack || ack.action !== "request" || ack.at === answered.current) return;
+    answered.current = ack.at;
+    setSending(false);
+    toast(ack.toast || (ack.ok ? "Added" : "Could not add that"), ack.ok ? "success" : "error");
+    if (ack.ok) {
+      setDraft("");
+      setRequesting(false);
+      setDeck("queue");
+    }
+  }, [client.ack, toast]);
 
   /* ── listen along ───────────────────────────────────────────────────────
      The bot streams into the voice chat; this plays the same bytes here so a
@@ -360,6 +382,16 @@ function RoomBody({
               </button>
               <button
                 type="button"
+                className={`lr-link ${requesting ? "on" : ""}`}
+                onClick={() => {
+                  haptic("light");
+                  setRequesting((value) => !value);
+                }}
+              >
+                <Plus size={13} /> request
+              </button>
+              <button
+                type="button"
                 className={`lr-link ${listenAlong ? "on" : ""}`}
                 onClick={() => {
                   haptic("light");
@@ -431,10 +463,18 @@ function RoomBody({
                     ))}
                   </ol>
                 ) : (
-                  <p className="lr-hint">
-                    Nothing after this one. Add songs with <code>/play</code> in the chat — they
-                    appear here as soon as they are queued.
-                  </p>
+                  <div className="lr-empty-queue">
+                    <p className="lr-hint">
+                      Nothing after this one — it plays out and the room goes quiet.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-primary sm"
+                      onClick={() => setRequesting(true)}
+                    >
+                      <Plus size={14} /> Add a song
+                    </button>
+                  </div>
                 )
               ) : deck === "lyrics" && track ? (
                 <RoomLyrics
@@ -495,6 +535,45 @@ function RoomBody({
           </>
         )}
       </div>
+
+      {requesting ? (
+        <form
+          className="lr-request"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const query = draft.trim();
+            if (!query) return;
+            haptic("light");
+            setSending(true);
+            client.request(query);
+          }}
+        >
+          <input
+            autoFocus
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder="Song name or a link…"
+            aria-label="Song to add to this room"
+            enterKeyHint="send"
+            maxLength={200}
+            disabled={sending}
+          />
+          <button type="submit" className="lr-request-send" disabled={sending || !draft.trim()}>
+            {sending ? <Loader2 className="spin" size={14} /> : <Plus size={14} />} Add
+          </button>
+          <button
+            type="button"
+            className="lr-request-cancel"
+            onClick={() => {
+              setRequesting(false);
+              setDraft("");
+            }}
+            aria-label="Cancel"
+          >
+            <X size={14} />
+          </button>
+        </form>
+      ) : null}
 
       <div className="lr-foot">
         <button type="button" className="lr-danger" onClick={() => control("stop")} disabled={!canControl || !track}>

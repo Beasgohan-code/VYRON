@@ -48,6 +48,9 @@ IDLE_TICK = 5.0
 PEOPLE_EVERY = 6.0
 #: A room with no subscribers is torn down; one that is merely quiet is not.
 EMPTY_GRACE = 30.0
+#: The gap between two song requests from one socket. Every request is a search
+#: round trip against YouTube, so this is a floor, not politeness.
+REQUEST_EVERY = 3.0
 
 MAX_MESSAGE = 4096
 
@@ -333,6 +336,47 @@ async def _may_control(client: Any, user: WebUser, chat_id: int) -> bool:
     return False
 
 
+async def _request_track(user: WebUser, chat_id: int, query: str) -> tuple[bool, str]:
+    """Add a song the listener asked for, the way `/play` in the chat would.
+
+    Anyone in the room may ask — that is how the bot behaves in the group, and a
+    request is not destructive the way pause or stop is. It still needs an
+    identity: a song has a requester, and an anonymous socket has none. The
+    ceiling (queue full, duplicate) belongs to the player, so its answer is
+    reported instead of second-guessed here.
+    """
+    if not query:
+        return False, "Type a song or a link"
+    if not user.user_id:
+        return False, "Open the app from Telegram to add songs"
+    player = runtime.player
+    if player is None:
+        return False, "The player is still starting"
+    youtube = getattr(runtime, "youtube", None)
+    if youtube is None:
+        return False, "Search is not ready yet"
+    try:
+        track = await youtube.resolve(query, requester=(user.user_id, user.name or ""))
+    except Exception as exc:
+        logger.info("live request %r failed in %s: %s", query[:60], chat_id, exc)
+        return False, "Could not find that one"
+    if track is None:
+        return False, "Could not find that one"
+    try:
+        position = await player.enqueue(chat_id, track)
+    except Exception as exc:
+        logger.info("live enqueue failed in %s: %s", chat_id, exc)
+        return False, "The room refused that one"
+    title = getattr(track, "title", "") or query
+    if position == 1:
+        return True, f"Playing {title}"
+    if position > 1:
+        return True, f"Added {title} at #{position}"
+    if position == -1:
+        return False, "Already in the queue"
+    return False, "The queue is full"
+
+
 async def _apply(client: Any, chat_id: int, action: str, value: Any) -> tuple[bool, str]:
     """Run one control request against the player. Returns (ok, toast)."""
     player = runtime.player
@@ -433,6 +477,7 @@ async def live_socket(request: web.Request) -> web.WebSocketResponse:
     client = getattr(runtime, "bot", None)
     can_control = await _may_control(client, user, chat_id)
     room = HUB.join(chat_id, socket)
+    last_request = 0.0
 
     await room.refresh_people(force=True)
     hello = room.snapshot(full=True)
@@ -466,6 +511,25 @@ async def live_socket(request: web.Request) -> web.WebSocketResponse:
                             "server_time": round(time.time(), 3),
                         }
                     )
+                    continue
+                if kind == "request":
+                    query = str(payload.get("query") or "").strip()[:200]
+                    # One request every few seconds per socket. A request costs
+                    # a yt-dlp search, which is the most expensive thing a
+                    # stranger could ask this process to do in a loop.
+                    remaining = REQUEST_EVERY - (time.monotonic() - last_request)
+                    if remaining > 0:
+                        await socket.send_json(
+                            {"t": "ack", "action": "request", "ok": False,
+                             "toast": f"One moment — {remaining:.0f}s"}
+                        )
+                        continue
+                    last_request = time.monotonic()
+                    added, toast = await _request_track(user, chat_id, query)
+                    await socket.send_json(
+                        {"t": "ack", "action": "request", "ok": added, "toast": toast}
+                    )
+                    room.wake()
                     continue
                 if kind == "control":
                     action = str(payload.get("action") or "")

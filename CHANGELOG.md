@@ -7,7 +7,7 @@ Two version numbers move independently:
 
 ## Bot
 
-### 1.10.29 — 2026-11-05
+### 1.10.30 — 2026-11-05
 
 **The Mini App follows a voice chat live.** Until now the app described a room
 by asking for one document every five seconds. That is the wrong instrument for
@@ -40,6 +40,22 @@ nobody is reading (a manual scroll buys four seconds of peace), blank LRC lines
 draw as short bars instead of a wall of empty rows, tapping a line seeks the
 room for those allowed to, and a track with no words says so rather than
 spinning forever — which is exactly the bug the first test caught.
+
+**A song can be asked for from inside the room.** The deck could play, skip,
+reorder and drop what the chat had queued, but it could not *add* anything: a
+listener who wanted the next song still had to leave the app and type `/play` in
+the group. The socket now takes a `request` message — the same search and
+enqueue `/play` performs, with the listener as the requester — and answers with
+a `toast` the room's own words ("Added Gerua at #4"), so the deck never has to
+guess where the song went.
+
+Anyone in the room may ask, exactly as anyone in the group may `/play`: a
+request is not destructive the way pause or stop is. It does need an identity,
+because a song has a requester, so an anonymous socket is refused with a reason
+rather than silently. Requests are limited to one every three seconds per
+socket — each one is a yt-dlp search, which is the most expensive thing a
+stranger could ask this process to do in a loop. Enqueue's own answers (queue
+full, duplicate) are reported instead of second-guessed.
 
 **Queue rows are controls, not labels.** A tap starts that track now (the same
 jump the bot's own "play next" does) and the cross drops it; both are hidden for

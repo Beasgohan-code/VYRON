@@ -20,6 +20,20 @@ from vyron.core.queue import ChatState, Track
 from vyron.web import live
 
 
+class FakeSearch:
+    """`runtime.youtube.resolve`, as far as a request is concerned."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def resolve(self, query, requester=None):
+        self.asked.append(query)
+        if "nothing" in query:
+            return None
+        return Track(id="yt7", title=f"{query} (result)", duration=200,
+                     requested_name=requester[1] if requester else "")
+
+
 class FakeCalls:
     """tgcalls, as far as the room is concerned: how many people are in the call."""
 
@@ -57,7 +71,15 @@ def make_player(*, playing: bool = True, paused: bool = False):
     class Player:
         def __init__(self) -> None:
             self.queues = Queues()
+            self.enqueued: list[tuple[int, str]] = []
             self.calls: list[tuple[str, object]] = []
+
+        async def enqueue(self, chat_id, track, **_kwargs):
+            self.enqueued.append((chat_id, track.id))
+            if any(existing.id == track.id for existing in state.queue):
+                return -1
+            state.queue.append(track)
+            return len(state.queue)
 
         async def pause(self, chat_id):
             state.paused, state.playing = True, False
@@ -119,6 +141,9 @@ def app(monkeypatch):
     monkeypatch.setattr(runtime, "player", player, raising=False)
     monkeypatch.setattr(runtime, "calls", FakeCalls(), raising=False)
     monkeypatch.setattr(runtime, "bot", None, raising=False)
+    search = FakeSearch()
+    monkeypatch.setattr(runtime, "youtube", search, raising=False)
+    HARNESS["search"] = search
     monkeypatch.setattr(runtime, "version", "test", raising=False)
     live.HUB.rooms.clear()
 
@@ -341,6 +366,100 @@ def test_a_queue_row_can_be_removed(app, monkeypatch):
                 await ws.send_json({"t": "control", "action": "remove", "value": 9})
                 late = await _read(ws, want="ack")
                 assert late["ok"] is False
+
+    asyncio.run(scenario())
+
+
+def test_anyone_in_the_room_can_ask_for_a_song(app, monkeypatch):
+    """A request is not destructive — it is the `/play` everyone in the group
+    already has, so it does not need admin rights, only an identity."""
+    _as_owner(monkeypatch)
+
+    async def _nobody_may_drive(_client, _user, _chat):
+        return False
+
+    monkeypatch.setattr(live, "_may_control", _nobody_may_drive)
+    player, state = HARNESS["player"], HARNESS["state"]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json({"t": "request", "query": "kesariya"})
+                ack = await _read(ws, want="ack")
+                assert ack["action"] == "request" and ack["ok"] is True
+                assert "kesariya" in ack["toast"]
+                assert player.enqueued == [(-100, "yt7")]
+                assert state.queue[-1].id == "yt7"
+
+    asyncio.run(scenario())
+
+
+def test_a_request_that_finds_nothing_says_so(app, monkeypatch):
+    _as_owner(monkeypatch)
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json({"t": "request", "query": "nothing at all"})
+                ack = await _read(ws, want="ack")
+                assert ack["ok"] is False
+                assert "find" in ack["toast"]
+
+    asyncio.run(scenario())
+
+
+def test_an_empty_request_never_reaches_the_search(app, monkeypatch):
+    _as_owner(monkeypatch)
+    search = HARNESS["search"]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json({"t": "request", "query": "   "})
+                ack = await _read(ws, want="ack")
+                assert ack["ok"] is False
+                assert search.asked == []
+
+    asyncio.run(scenario())
+
+
+def test_requests_are_rate_limited_per_socket(app, monkeypatch):
+    """A request is a yt-dlp search; a stranger must not be able to loop it."""
+    _as_owner(monkeypatch)
+    search = HARNESS["search"]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json({"t": "request", "query": "one"})
+                first = await _read(ws, want="ack")
+                assert first["ok"] is True
+                await ws.send_json({"t": "request", "query": "two"})
+                second = await _read(ws, want="ack")
+                assert second["ok"] is False
+                assert "moment" in second["toast"].lower()
+                assert len(search.asked) == 1, "the second request was searched anyway"
+
+    asyncio.run(scenario())
+
+
+def test_a_song_nobody_asked_for_is_not_added_twice(app, monkeypatch):
+    _as_owner(monkeypatch)
+    state = HARNESS["state"]
+    state.queue[:] = [Track(id="yt7", title="already here", duration=200)]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json({"t": "request", "query": "kesariya"})
+                ack = await _read(ws, want="ack")
+                assert ack["ok"] is False and "already" in ack["toast"].lower()
+                assert [t.id for t in state.queue] == ["yt7"]
 
     asyncio.run(scenario())
 
