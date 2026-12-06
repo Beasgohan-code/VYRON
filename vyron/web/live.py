@@ -419,6 +419,19 @@ async def _apply(client: Any, chat_id: int, action: str, value: Any) -> tuple[bo
                 return False, "That track has moved"
             await player.persist(chat_id)
             return True, f"Removed {track.title}"
+        if action == "move":
+            # `value` is {"from": n, "to": n}, both 1-based like every other
+            # position in the bot. Taken from the payload rather than a string
+            # so a malformed drag is refused here instead of half-applied.
+            try:
+                source = int(value["from"])
+                target = int(value["to"])
+            except (TypeError, KeyError, ValueError):
+                return False, "That drag made no sense"
+            if not player.queues.move(chat_id, source, target):
+                return False, "That track has moved"
+            await player.persist(chat_id)
+            return True, "Queue reordered"
         if action == "shuffle":
             count = player.queues.shuffle(chat_id)
             await player.persist(chat_id)

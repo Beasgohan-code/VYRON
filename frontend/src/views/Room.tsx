@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  GripVertical,
   AudioLines,
   CircleSlash,
   Loader2,
@@ -30,6 +31,7 @@ import { useApp } from "../lib/store";
 import { fmtDuration } from "../lib/format";
 import { haptic } from "../lib/telegram";
 import { type LiveEvent, type LiveTrack, useRoomClock, useRoomSocket } from "../lib/live";
+import { applyMove, moveRequest, rowAt, type RowBox } from "../lib/reorder";
 import type { Room as RoomSummary } from "../lib/types";
 
 interface Props {
@@ -108,6 +110,11 @@ function RoomBody({
   const [deck, setDeck] = useState<"queue" | "lyrics" | "people">("queue");
   const [pendingSeek, setPendingSeek] = useState<number | null>(null);
   const [pendingRow, setPendingRow] = useState<number | null>(null);
+  /* Drag-to-reorder. The list is previewed locally while the finger is down and
+     then confirmed by one `move` request, so the row never snaps back for the
+     length of a round trip. */
+  const [drag, setDrag] = useState<{ from: number; over: number } | null>(null);
+  const list = useRef<HTMLOListElement>(null);
   /* Asking for a song from inside the room: the one thing the deck could not
      do, and the reason a listener still had to go back to the chat. */
   const [requesting, setRequesting] = useState(false);
@@ -435,12 +442,46 @@ function RoomBody({
 
               {deck === "queue" ? (
                 live?.queue?.length ? (
-                  <ol className="lr-queue">
-                    {live.queue.map((item) => (
+                  <ol
+                    className={`lr-queue ${drag ? "dragging" : ""}`}
+                    ref={list}
+                    onPointerMove={(event) => {
+                      if (!drag || !list.current) return;
+                      const boxes: RowBox[] = Array.from(
+                        list.current.querySelectorAll<HTMLElement>("[data-row]")
+                      ).map((node) => {
+                        const box = node.getBoundingClientRect();
+                        return { top: box.top, bottom: box.bottom };
+                      });
+                      const over = rowAt(boxes, event.clientY);
+                      if (over >= 0 && over !== drag.over) setDrag({ ...drag, over });
+                    }}
+                    onPointerUp={() => {
+                      if (!drag) return;
+                      const request = moveRequest(drag.from, drag.over, (live?.queue ?? []).length);
+                      setDrag(null);
+                      if (!request) return; // dropped where it started
+                      haptic("medium");
+                      control("move", request as unknown as number);
+                    }}
+                    onPointerCancel={() => setDrag(null)}
+                  >
+                    {(drag ? applyMove(live.queue, drag.from, drag.over) : live.queue).map((item, position) => (
                       <QueueRow
                         key={`${item.id}-${item.index}`}
                         track={item}
+                        order={position + 1}
+                        dragging={drag?.from === position}
+                        hovered={Boolean(drag) && drag?.over === position && drag.from !== position}
                         busy={pendingRow === item.index}
+                        onGrab={
+                          canControl
+                            ? () => {
+                                haptic("light");
+                                setDrag({ from: position, over: position });
+                              }
+                            : undefined
+                        }
                         onJump={
                           canControl
                             ? () => {
@@ -613,17 +654,43 @@ function RoomBody({
  */
 function QueueRow({
   track,
+  order,
   busy,
+  dragging,
+  hovered,
+  onGrab,
   onJump,
   onRemove,
 }: {
   track: LiveTrack;
+  /** Where this row sits right now — the drag preview renumbers as it moves. */
+  order: number;
   busy?: boolean;
+  dragging?: boolean;
+  hovered?: boolean;
+  onGrab?: () => void;
   onJump?: () => void;
   onRemove?: () => void;
 }) {
   return (
-    <li className={`lr-row ${busy ? "busy" : ""} ${onJump ? "act" : ""}`}>
+    <li
+      data-row
+      className={`lr-row ${busy ? "busy" : ""} ${onJump ? "act" : ""} ${dragging ? "dragging" : ""} ${hovered ? "hovered" : ""}`}
+    >
+      {onGrab ? (
+        <button
+          type="button"
+          className="lr-grip"
+          aria-label={`Reorder ${track.title}`}
+          onPointerDown={(event) => {
+            // The grip, not the row: a long-press anywhere would fight scrolling.
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            onGrab();
+          }}
+        >
+          <GripVertical size={13} />
+        </button>
+      ) : null}
       <button
         type="button"
         className="lr-row-main"
@@ -631,7 +698,7 @@ function QueueRow({
         onClick={onJump}
         aria-label={onJump ? `Play ${track.title} now` : track.title}
       >
-        <span className="lr-row-index">{track.index ?? "·"}</span>
+        <span className="lr-row-index">{order}</span>
         <span className="lr-row-art">
           <Cover track={track} width={96} rounded={8} />
         </span>

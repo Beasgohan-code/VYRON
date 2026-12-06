@@ -3742,3 +3742,36 @@ h2 { text-wrap: balance; }
 
 .lr-empty-queue { display: grid; gap: 10px; justify-items: start; }
 .lr-empty-queue .btn { font-size: 12px; }
+
+/* ── drag to reorder ────────────────────────────────────────────────────────
+   The grip is the only draggable part: the rest of the row is a big "play this
+   now" button, and a long-press that also started a drag would make the deck
+   impossible to scroll. Lift, tilt and shadow only while the finger is down. */
+.lr-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.lr-grip {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 34px;
+  margin-left: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  opacity: 0.45;
+  cursor: grab;
+  touch-action: none;
+}
+.lr-grip:hover { opacity: 0.9; color: var(--muted); background: var(--panel); }
+.lr-grip:active { cursor: grabbing; }
+.lr-queue.dragging { user-select: none; }
+.lr-queue.dragging .lr-row-main { cursor: grabbing; }
+.lr-row.dragging {
+  position: relative;
+  z-index: 2;
+  background: var(--panel-2);
+  box-shadow: 0 16px 34px -20px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(var(--accent-rgb), 0.35);
+}
+.lr-row.hovered { box-shadow: inset 0 2px 0 rgba(var(--accent-rgb), 0.7); }
+.lr-row.dragging .lr-grip { opacity: 1; color: var(--accent); }

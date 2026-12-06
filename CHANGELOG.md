@@ -7,7 +7,7 @@ Two version numbers move independently:
 
 ## Bot
 
-### 1.10.30 — 2026-11-05
+### 1.10.31 — 2026-11-05
 
 **The Mini App follows a voice chat live.** Until now the app described a room
 by asking for one document every five seconds. That is the wrong instrument for
@@ -40,6 +40,14 @@ nobody is reading (a manual scroll buys four seconds of peace), blank LRC lines
 draw as short bars instead of a wall of empty rows, tapping a line seeks the
 room for those allowed to, and a track with no words says so rather than
 spinning forever — which is exactly the bug the first test caught.
+
+**The queue can be reordered by hand.** A grip on each row drags it: the list
+reorders under the finger (a local preview, the same remove-then-insert rule the
+server uses), one `move` request confirms it on release, and dropping a row
+where it started sends nothing at all. The grip is deliberately the *only*
+draggable part — the rest of the row is a large "play this now" button, and a
+long-press that also started a drag would make the deck impossible to scroll.
+A malformed or stale drag is refused rather than half-applied.
 
 **A song can be asked for from inside the room.** The deck could play, skip,
 reorder and drop what the chat had queued, but it could not *add* anything: a

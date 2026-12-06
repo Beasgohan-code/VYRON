@@ -62,6 +62,15 @@ def make_player(*, playing: bool = True, paused: bool = False):
 
     class Queues:
         get = staticmethod(lambda _chat: state)
+
+        @staticmethod
+        def move(_chat, source, target):
+            if not (1 <= source <= len(state.queue) and 1 <= target <= len(state.queue)):
+                return False
+            track = state.queue.pop(source - 1)
+            state.queue.insert(target - 1, track)
+            return True
+
         @staticmethod
         def shuffle(_chat):
             random.shuffle(state.queue)
@@ -460,6 +469,54 @@ def test_a_song_nobody_asked_for_is_not_added_twice(app, monkeypatch):
                 ack = await _read(ws, want="ack")
                 assert ack["ok"] is False and "already" in ack["toast"].lower()
                 assert [t.id for t in state.queue] == ["yt7"]
+
+    asyncio.run(scenario())
+
+
+def test_a_dragged_row_is_moved_on_the_server(app, monkeypatch):
+    """Ordering the queue is a `move`, not a remove-and-re-add: the same row
+    (and its requester) must survive the trip."""
+    _as_owner(monkeypatch)
+    state = HARNESS["state"]
+    state.queue[:] = [
+        Track(id="a", title="One", duration=10),
+        Track(id="b", title="Two", duration=10, requested_name="Asha"),
+        Track(id="c", title="Three", duration=10),
+    ]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                await ws.send_json(
+                    {"t": "control", "action": "move", "value": {"from": 3, "to": 1}}
+                )
+                ack = await _read(ws, want="ack")
+                assert ack["ok"] is True
+                assert [track.id for track in state.queue] == ["c", "a", "b"]
+                assert state.queue[2].requested_name == "Asha"
+
+    asyncio.run(scenario())
+
+
+def test_a_malformed_drag_is_refused_rather_than_half_applied(app, monkeypatch):
+    _as_owner(monkeypatch)
+    state = HARNESS["state"]
+    state.queue[:] = [Track(id="a", title="One", duration=10), Track(id="b", title="Two", duration=10)]
+
+    async def scenario():
+        async with TestClient(TestServer(app)) as client:
+            async with client.ws_connect("/ws/room?chat_id=-100") as ws:
+                await _read(ws, want="hello")
+                for bad in ({"from": 1}, {"from": "x", "to": 2}, {"to": 2}):
+                    await ws.send_json({"t": "control", "action": "move", "value": bad})
+                    ack = await _read(ws, want="ack")
+                    assert ack["ok"] is False
+                assert [track.id for track in state.queue] == ["a", "b"]
+                # …and a position that no longer exists is refused, not clamped.
+                await ws.send_json({"t": "control", "action": "move", "value": {"from": 9, "to": 1}})
+                assert (await _read(ws, want="ack"))["ok"] is False
+                assert [track.id for track in state.queue] == ["a", "b"]
 
     asyncio.run(scenario())
 
