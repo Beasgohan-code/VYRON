@@ -7,6 +7,41 @@ Two version numbers move independently:
 
 ## Bot
 
+### 1.10.32 — 2026-11-05
+
+**The Mini App's stylesheet was rewritten.** It had reached 3,777 lines through
+five generations of *appending*: three different `:root` blocks, `.app`
+declared four times, `.lr-foot` three, 87 selectors duplicated outright. The
+browser silently applied the last of each and threw the rest away, which is how
+a designed app ends up looking like nothing in particular — and why tuning one
+value often did nothing at all.
+
+The rewrite keeps the declarations that were actually winning (last-wins, as
+the browser resolved them), groups the media queries by condition instead of
+scattering them through the file, drops rules nothing references, and replaces
+the tokens with one coherent set. That last part fixed a concrete bug: the final
+`:root` set `--accent` to mint while `--accent-rgb` stayed violet, so every
+tinted surface — chips, glows, focus rings — was violet while every accent fill
+was mint. Every accent preset now sets the hex, its channels and its ink
+together.
+
+Two more things the rewrite surfaced:
+
+* the room stage was sized as `100dvh − head − foot − 330px`, and 330 px was
+  only true on a 390 px phone — on a smaller handset the artwork ran underneath
+  the controls. It now subtracts a `clamp()` of the chrome that is really there.
+* `--motion` was referenced nowhere: the reduced-motion preference worked only
+  because of a global `!important` catch-all, so any rule written after it kept
+  animating. The token now exists, defaults to 1, and the media query sets it
+  to 0.
+
+**A test keeps it that way.** `src/lib/styles.test.ts` reads the sheet and fails
+on a second top-level `:root`, on any selector declared twice in the same
+at-rule context, on an accent whose channels do not describe it, on a tinted
+colour without its `-rgb` twin, and on the file growing past 1,400 lines. It was
+written *after* the rot and immediately found 87 duplicates the first rewrite
+missed.
+
 ### 1.10.31 — 2026-11-05
 
 **The Mini App follows a voice chat live.** Until now the app described a room
