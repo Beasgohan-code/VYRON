@@ -7,6 +7,178 @@ Two version numbers move independently:
 
 ## Bot
 
+### 1.10.33 — 2026-11-05
+
+**The callback router was rewritten.** Every button the bot draws eventually
+lands in `vyron/modules/callbacks.py`, and that file had grown into one
+`_dispatch()` function of 995 lines holding **48 `if action == …` branches** and
+111 `return`s. Adding a button meant editing the middle of the biggest function
+in the codebase, and a missing `return` silently made the next branch run too —
+the failure mode behind more than one dead button.
+
+It is now a dictionary:
+
+* one `async def _on_<action>(tap)` per button — 46 of them, each the size of
+  what it does;
+* `HANDLERS: dict[str, Handler]` maps an action to its handler; `_dispatch()` is
+  40 lines, resolves the player and the chat's state once, and calls the handler;
+* a `Tap` dataclass carries the client, query, chat, action and the resolved
+  player/state, so no handler re-reads `runtime.player` or re-checks the boot;
+* a button nobody handles is still acknowledged (`HANDLERS.get()` → `None`) — the
+  old fall-through that left taps dead is impossible to write now.
+
+The gates that must be first are now explicit and named, in the same order as
+before: `_authorized()` (control verbs need an admin), `_OWNED_ELSEWHERE`
+(`logs`/`unblock` belong to their own routers — a second ack makes Telegram
+reject both), `_PRE_PLAYER` (`captcha`, owner tokens, API keys and the group
+panel work while the player boots), `_NEEDS_CATALOG` (only handlers that print a
+translated string pay for the i18n read).
+
+Two real bugs surfaced while lifting the bodies: `v:fx` called `chatcfg` without
+importing it (every tap raised `NameError` and answered "Something went wrong"),
+and `v:admin` fell through with no trailing `return`. Both are fixed.
+
+`tests/test_callbacks.py` now also pins the shape: the dispatcher stays under 60
+lines, no handler passes 140, the action chain cannot grow back, and every
+handler the module defines must be routed to.
+
+### 1.10.32 — 2026-11-05
+
+**The Mini App's stylesheet was rewritten.** It had reached 3,777 lines through
+five generations of *appending*: three different `:root` blocks, `.app`
+declared four times, `.lr-foot` three, 87 selectors duplicated outright. The
+browser silently applied the last of each and threw the rest away, which is how
+a designed app ends up looking like nothing in particular — and why tuning one
+value often did nothing at all.
+
+The rewrite keeps the declarations that were actually winning (last-wins, as
+the browser resolved them), groups the media queries by condition instead of
+scattering them through the file, drops rules nothing references, and replaces
+the tokens with one coherent set. That last part fixed a concrete bug: the final
+`:root` set `--accent` to mint while `--accent-rgb` stayed violet, so every
+tinted surface — chips, glows, focus rings — was violet while every accent fill
+was mint. Every accent preset now sets the hex, its channels and its ink
+together.
+
+Two more things the rewrite surfaced:
+
+* the room stage was sized as `100dvh − head − foot − 330px`, and 330 px was
+  only true on a 390 px phone — on a smaller handset the artwork ran underneath
+  the controls. It now subtracts a `clamp()` of the chrome that is really there.
+* `--motion` was referenced nowhere: the reduced-motion preference worked only
+  because of a global `!important` catch-all, so any rule written after it kept
+  animating. The token now exists, defaults to 1, and the media query sets it
+  to 0.
+
+**A test keeps it that way.** `src/lib/styles.test.ts` reads the sheet and fails
+on a second top-level `:root`, on any selector declared twice in the same
+at-rule context, on an accent whose channels do not describe it, on a tinted
+colour without its `-rgb` twin, and on the file growing past 1,400 lines. It was
+written *after* the rot and immediately found 87 duplicates the first rewrite
+missed.
+
+### 1.10.31 — 2026-11-05
+
+**The Mini App follows a voice chat live.** Until now the app described a room
+by asking for one document every five seconds. That is the wrong instrument for
+a player: a poll can only say where the room *was* when the request left, so the
+playhead arrived already a round trip stale and had to snap forward on every
+answer.
+
+`/ws/room?chat_id=…` is a socket per room (`vyron/web/live.py`). It carries
+three kinds of message, each with one job: `state` when something actually
+changed (track, queue, volume, loop, effects, who is listening), `sync` once a
+second while a track plays — a timestamped position, nothing more — and `event`
+when something happened, derived from the state diff so a bot command, a button
+and an app tap produce the same line. The client keeps the offset between its
+clock and the server's from the fastest `ping`/`pong` pair it has seen, advances
+the playhead itself in between, and corrects instead of jumping. One ticker per
+room is shared by every socket in it and stops shortly after the last one
+leaves.
+
+**A tap is a request, never an instruction.** The socket never trusts a client's
+idea of the room: a control runs against the player, and the room's own ticker
+re-broadcasts the result to everybody — including the person who tapped. A
+listener who is not the owner, an admin of that chat, or holding a token minted
+for it is told `denied` instead of being silently ignored.
+
+**Lyrics are the room's, not the phone's.** A third deck tab shows the words,
+and the line that lights up is the one at the *room's* second — the same word
+highlighted on every screen in the call, because it is driven by the socket's
+clock rather than a local `<audio>` element. It follows the song only while
+nobody is reading (a manual scroll buys four seconds of peace), blank LRC lines
+draw as short bars instead of a wall of empty rows, tapping a line seeks the
+room for those allowed to, and a track with no words says so rather than
+spinning forever — which is exactly the bug the first test caught.
+
+**The queue can be reordered by hand.** A grip on each row drags it: the list
+reorders under the finger (a local preview, the same remove-then-insert rule the
+server uses), one `move` request confirms it on release, and dropping a row
+where it started sends nothing at all. The grip is deliberately the *only*
+draggable part — the rest of the row is a large "play this now" button, and a
+long-press that also started a drag would make the deck impossible to scroll.
+A malformed or stale drag is refused rather than half-applied.
+
+**A song can be asked for from inside the room.** The deck could play, skip,
+reorder and drop what the chat had queued, but it could not *add* anything: a
+listener who wanted the next song still had to leave the app and type `/play` in
+the group. The socket now takes a `request` message — the same search and
+enqueue `/play` performs, with the listener as the requester — and answers with
+a `toast` the room's own words ("Added Gerua at #4"), so the deck never has to
+guess where the song went.
+
+Anyone in the room may ask, exactly as anyone in the group may `/play`: a
+request is not destructive the way pause or stop is. It does need an identity,
+because a song has a requester, so an anonymous socket is refused with a reason
+rather than silently. Requests are limited to one every three seconds per
+socket — each one is a yt-dlp search, which is the most expensive thing a
+stranger could ask this process to do in a loop. Enqueue's own answers (queue
+full, duplicate) are reported instead of second-guessed.
+
+**Queue rows are controls, not labels.** A tap starts that track now (the same
+jump the bot's own "play next" does) and the cross drops it; both are hidden for
+a listener who cannot drive the room, so the list never offers a tap it would
+refuse. A tapped row stays dimmed until the room's own state lands, which stops
+the deck showing the old order for a beat after the room has already moved on. A
+row that has moved is refused rather than guessed at.
+
+**You land in the room you are already in.** Opening Rooms used to mean finding
+the row again in a grid; if this phone is attached to a chat, or the URL carries
+`#room=-100…` from a link pasted in the group, that room opens directly. It
+happens once per visit: closing it means the user meant it.
+
+**Rooms are a player now, not a list.** Tapping a room in the app opens a screen
+built the way a phone expects: a bar that says where you are, artwork that is
+square for audio and 16:9 for video, a scrubbable playhead drawn from the live
+clock, transport (pause, skip, loop, volume, radio, effects), a deck that tabs
+between **Up next** and **who is listening**, and a quiet activity line. The
+header is measured with a `ResizeObserver` rather than assumed, so the stage is
+exactly the space left over on any phone; on a wide screen the deck moves beside
+the artwork. Seek is optimistic for the length of one round trip and then defers
+to the room. There is also an optional **listen here** mode that plays the same
+stream in the app and nudges itself back to the room's clock when it drifts more
+than a second and a half.
+
+**Downloads choose tracks that actually play.** The format selector now excludes
+E-AC-3/AC-3 surround audio (`DECODABLE`), which downloads cleanly and plays as
+*silence* in Telegram calls, `<audio>` and most webviews; audio is sorted AAC
+first, then bitrate, so an Opus/WebM stream cannot win a tie it only plays on
+iOS 17.4+. Video picks H.264/AAC inside the requested height with a sort list
+that prefers MP4. Both keep a decodable fallback chain, so a catalogue that
+declares no `acodec` degrades instead of failing.
+
+**"Sign in to confirm you're not a bot" is waited out, not retried.** That
+message is an IP throttle, not a broken extraction, so the ladder now backs off
+(2 s, then 6 s, at most twice) and says so on the progress line, instead of
+burning every client and failing.
+
+**A rebuild of the Mini App no longer deletes its own artwork.** `npm run build`
+empties `webapp/dist`, and the brand images only existed in the built output:
+every rebuild silently removed the avatar, the icons the manifest points at and
+the start/room art. They live in `frontend/public/brand` now, and the HTML uses
+`%BASE_URL%` so the URLs stay under `/app/static/` instead of being patched by
+hand.
+
 ### 1.10.26 — 2026-10-31
 
 **`cards.py` was a `SyntaxError`, so no card had ever been sent.** A stray `,,`

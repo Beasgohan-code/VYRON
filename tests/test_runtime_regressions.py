@@ -166,12 +166,27 @@ def _emitted_actions() -> dict[str, set[str]]:
 
 
 def _handled_actions() -> set[str]:
+    """Every action string the bot can route somewhere.
+
+    Two shapes count, because the router has two: a chain of `action == "x"`
+    comparisons (group/results modules) and the callback router's `HANDLERS`
+    registry, whose keys *are* the actions it answers. A literal scan alone
+    would call every registered button dead after the router moved to a dict.
+    """
     handled: set[str] = set()
     for path in sorted((ROOT / "modules").rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         handled.update(m.group(1) for m in re.finditer(r'action == "([a-z0-9_]+)"', text))
         for block in re.finditer(r"action in \{([^}]*)\}", text):
             handled.update(re.findall(r'"([a-z0-9_]+)"', block.group(1)))
+        # The registry is written one entry per line; scan the block's *lines*
+        # rather than a `[^}]*` group, which would stop at the first brace in a
+        # comment inside it.
+        registry = re.search(r"^HANDLERS: dict\[str, .*?\] = \{\n(.*?)^\}", text, re.S | re.M)
+        if registry:
+            handled.update(
+                re.findall(r"^\s*[\"']([a-z0-9_]+)[\"']\s*:", registry.group(1), re.M)
+            )
     return handled
 
 
