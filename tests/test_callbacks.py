@@ -6,6 +6,7 @@ a stubbed Telegram client and check the state that changed.
 from __future__ import annotations
 
 import asyncio
+import re
 import types
 
 import pytest
@@ -349,3 +350,71 @@ def test_play_next_puts_the_result_at_the_front(wired, monkeypatch):
 
     assert player.added[0]["index"] == 0
     assert "next" in query.answers[-1][0].lower()
+
+
+# ── the router's own shape ─────────────────────────────────────────────────
+# The dispatcher used to be one 995-line chain of `if action == …`. These pin
+# the properties that make it maintainable, so a new branch cannot quietly
+# reintroduce the old shape.
+def test_every_registered_action_has_a_handler_and_a_unique_name():
+    from vyron.modules import callbacks
+
+    assert callbacks.HANDLERS, "the registry must not be empty"
+    for action, handler in callbacks.HANDLERS.items():
+        assert callable(handler), action
+        assert handler.__name__.startswith("_on_"), (action, handler.__name__)
+
+    # Two actions may share one handler (logs/unblock, pick/dl) but no two
+    # handlers may be the same function under different names by accident.
+    names = {handler.__name__ for handler in callbacks.HANDLERS.values()}
+    defined = {
+        name
+        for name in vars(callbacks)
+        if name.startswith("_on_") and callable(getattr(callbacks, name))
+    }
+    assert defined == names, f"handlers nothing routes to: {sorted(defined - names)}"
+
+
+def test_the_dispatcher_is_a_lookup_not_a_chain():
+    """The regression that started the split: one `if action == …` per button.
+
+    Measured on the module's source, because the shape *is* the property: a
+    comparison chain is what made a 995-line function, and every new button
+    used to add a line to it.
+    """
+    import inspect
+
+    from vyron.modules import callbacks
+
+    source = inspect.getsource(callbacks)
+    # Three legitimately remain, all inside one handler that has two modes
+    # (`pick` vs `dl`). A chain again would be dozens.
+    comparisons = len(re.findall(r"action\s*(?:==|in)\s*[\"'{]", source))
+    assert comparisons <= 4, f"the action chain is growing back ({comparisons} comparisons)"
+
+    assert len(inspect.getsource(callbacks._dispatch).splitlines()) < 60
+    # Every handler is a button, not a module: none may creep back to the size
+    # of the function they replaced.
+    for action, handler in callbacks.HANDLERS.items():
+        length = len(inspect.getsource(handler).splitlines())
+        assert length < 140, f"{action}: {handler.__name__} is {length} lines"
+
+
+def test_actions_owned_by_other_routers_are_never_acknowledged_here():
+    from vyron.modules import callbacks
+
+    # A second ack makes Telegram reject the first, and the tap fails silently.
+    assert callbacks._OWNED_ELSEWHERE <= set(callbacks.HANDLERS)
+    for action in callbacks._OWNED_ELSEWHERE:
+        assert action in callbacks.HANDLERS
+
+
+def test_only_really_handled_control_verbs_need_a_player():
+    from vyron.modules import callbacks
+
+    # Anything not served before the player exists must be a documented verb,
+    # so a card button added later cannot silently wait on a boot.
+    before = callbacks._PRE_PLAYER
+    assert {"captcha", "token", "key", "grp", "logs", "unblock"} == set(before)
+    assert all(action in callbacks.HANDLERS for action in before)
+    assert all(action in callbacks.HANDLERS for action in callbacks._NEEDS_CATALOG)

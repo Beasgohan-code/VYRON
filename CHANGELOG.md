@@ -7,6 +7,41 @@ Two version numbers move independently:
 
 ## Bot
 
+### 1.10.33 — 2026-11-05
+
+**The callback router was rewritten.** Every button the bot draws eventually
+lands in `vyron/modules/callbacks.py`, and that file had grown into one
+`_dispatch()` function of 995 lines holding **48 `if action == …` branches** and
+111 `return`s. Adding a button meant editing the middle of the biggest function
+in the codebase, and a missing `return` silently made the next branch run too —
+the failure mode behind more than one dead button.
+
+It is now a dictionary:
+
+* one `async def _on_<action>(tap)` per button — 46 of them, each the size of
+  what it does;
+* `HANDLERS: dict[str, Handler]` maps an action to its handler; `_dispatch()` is
+  40 lines, resolves the player and the chat's state once, and calls the handler;
+* a `Tap` dataclass carries the client, query, chat, action and the resolved
+  player/state, so no handler re-reads `runtime.player` or re-checks the boot;
+* a button nobody handles is still acknowledged (`HANDLERS.get()` → `None`) — the
+  old fall-through that left taps dead is impossible to write now.
+
+The gates that must be first are now explicit and named, in the same order as
+before: `_authorized()` (control verbs need an admin), `_OWNED_ELSEWHERE`
+(`logs`/`unblock` belong to their own routers — a second ack makes Telegram
+reject both), `_PRE_PLAYER` (`captcha`, owner tokens, API keys and the group
+panel work while the player boots), `_NEEDS_CATALOG` (only handlers that print a
+translated string pay for the i18n read).
+
+Two real bugs surfaced while lifting the bodies: `v:fx` called `chatcfg` without
+importing it (every tap raised `NameError` and answered "Something went wrong"),
+and `v:admin` fell through with no trailing `return`. Both are fixed.
+
+`tests/test_callbacks.py` now also pins the shape: the dispatcher stays under 60
+lines, no handler passes 140, the action chain cannot grow back, and every
+handler the module defines must be routed to.
+
 ### 1.10.32 — 2026-11-05
 
 **The Mini App's stylesheet was rewritten.** It had reached 3,777 lines through
